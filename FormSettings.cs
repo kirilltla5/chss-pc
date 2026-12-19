@@ -17,125 +17,190 @@ internal static class Palate
     };
 }
 
-internal class TSlider : Control
-{
-    public int Min, Max, Val; public Color Main, Dim, Bg; public event Action<int>? Changed;
-    public TSlider() { Height = 16; DoubleBuffered = true; SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true); }
-    protected override void OnPaint(PaintEventArgs e)
-    {
-        var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.Clear(Bg);
-        int y = Height / 2, x0 = 5, x1 = Width - 6;
-        using var tp = new Pen(Dim, 2); g.DrawLine(tp, x0, y, x1, y);
-        float t = (Val - Min) / (float)(Max - Min); int fx = x0 + (int)((x1 - x0) * t);
-        using var fp = new Pen(Color.FromArgb(150, Main), 2); g.DrawLine(fp, x0, y, fx, y);
-        using var gp = new Pen(Color.FromArgb(70, Main), 3); g.DrawRectangle(gp, fx - 4, y - 7, 8, 14);
-        using var tb = new SolidBrush(Main); g.FillRectangle(tb, fx - 3, y - 6, 6, 12);
-    }
-    private void Set(Point p) { int x0 = 5, x1 = Width - 6; float t = Math.Max(0, Math.Min(1, (p.X - x0) / (float)(x1 - x0))); int v = Min + (int)Math.Round(t * (Max - Min)); if (v != Val) { Val = v; Changed?.Invoke(Val); Invalidate(); } }
-    protected override void OnMouseDown(MouseEventArgs e) { Capture = true; Set(e.Location); }
-    protected override void OnMouseMove(MouseEventArgs e) { if (Capture) Set(e.Location); }
-    protected override void OnMouseUp(MouseEventArgs e) { Capture = false; }
-}
-
 public class FormSettings : Form
 {
     private readonly Form1 o;
     private Theme T => Palate.Themes[o.ThemeIdx];
-    private Panel head = null!, body = null!;
-    private Label title = null!, hint = null!;
-    private Button bClose = null!, bGrid = null!, bSound = null!, bTop = null!, bPin = null!, bPause = null!, bTheme = null!, bExport = null!, bReset = null!;
-    private TSlider sGrid = null!, sVol = null!;
-    private Label vGrid = null!, vVol = null!;
-    private bool drag; private Point doff;
-    private DateTime flashUntil;
+    private readonly System.Windows.Forms.Timer anim = new System.Windows.Forms.Timer { Interval = 20 };
+    private double t; private bool closing; private int fx, fy;
+    private int hover = -1, down = -1, sliderDrag = -1;
+    private DateTime flashUntil; private string flashMsg = "";
 
     public FormSettings(Form1 owner)
     {
-        o = owner; Text = "Настройки"; FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.Manual;
-        ClientSize = new Size(260, 338); BackColor = Color.FromArgb(8, 12, 9); Font = new Font("Consolas", 9F); DoubleBuffered = true;
-        var wa = Screen.FromHandle(o.Handle).WorkingArea; Location = new Point(Math.Max(wa.Left, wa.Right - 280), wa.Top + 40);
+        o = owner; Owner = owner;
+        Text = "Настройки"; FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.Manual; ShowInTaskbar = false;
+        ClientSize = new Size(280, 356); TopMost = true; Opacity = 0; Visible = false;
+        BackColor = Color.FromArgb(8, 12, 9); DoubleBuffered = true;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        KeyPreview = true;
+        KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) RequestClose(); };
+        using (var path = RoundRect(new Rectangle(0, 0, 280, 356), 14)) Region = new Region(path);
 
-        head = new Panel { Bounds = new Rectangle(0, 0, 260, 26) };
-        title = new Label { Text = "НАСТРОЙКИ", AutoSize = false, Bounds = new Rectangle(8, 4, 200, 18), TextAlign = ContentAlignment.MiddleLeft, Font = new Font("Consolas", 10F, FontStyle.Bold) };
-        bClose = MkBtn("X", 24); bClose.Bounds = new Rectangle(230, 3, 24, 20);
-        head.Controls.AddRange(new Control[] { title, bClose });
-        body = new Panel { Bounds = new Rectangle(0, 26, 260, 312) };
-        Controls.Add(body); Controls.Add(head);
+        MouseDown += (s, e) =>
+        {
+            if (e.Button != MouseButtons.Left) return;
+            var sr = SliderRects();
+            for (int i = 0; i < 2; i++) if (sr[i].Contains(e.Location)) { sliderDrag = i; SetSlider(i, e.X); Capture = true; return; }
+            int h = HitBtn(e.Location);
+            if (h >= 0) { down = h; Capture = true; }
+        };
+        MouseMove += (s, e) =>
+        {
+            if (sliderDrag >= 0) { SetSlider(sliderDrag, e.X); return; }
+            int h = HitBtn(e.Location);
+            if (h < 0) { var sr = SliderRects(); for (int i = 0; i < 2; i++) if (sr[i].Contains(e.Location)) h = 100 + i; }
+            if (h != hover) { hover = h; Invalidate(); }
+        };
+        MouseUp += (s, e) =>
+        {
+            if (down >= 0) { if (HitBtn(e.Location) == down) Act(down); down = -1; }
+            sliderDrag = -1; Capture = false;
+        };
+        MouseLeave += (s, e) => { if (hover != -1) { hover = -1; Invalidate(); } };
 
-        int y = 8;
-        sGrid = Slider("ШАГ СЕТКИ", 8, 24, o.GridStepV, v => v + " px", v => { o.GridStepV = v; }, ref y, out vGrid);
-        bGrid = MkBtn("", 244); bGrid.Bounds = new Rectangle(8, y, 244, 24); y += 28;
-        bTheme = MkBtn("", 244); bTheme.Bounds = new Rectangle(8, y, 244, 24); y += 30;
-        sVol = Slider("ГРОМКОСТЬ БИПА", 0, 10, o.VolumeV, v => v + " / 10", v => { o.VolumeV = v; }, ref y, out vVol);
-        bSound = MkBtn("", 244); bSound.Bounds = new Rectangle(8, y, 244, 24); y += 28;
-        bTop = MkBtn("", 120); bTop.Bounds = new Rectangle(8, y, 120, 24);
-        bPin = MkBtn("", 116); bPin.Bounds = new Rectangle(132, y, 116, 24); y += 28;
-        bPause = MkBtn("", 244); bPause.Bounds = new Rectangle(8, y, 244, 24); y += 28;
-        bExport = MkBtn("СОХРАНИТЬ КАДР PNG", 244); bExport.Bounds = new Rectangle(8, y, 244, 24); y += 28;
-        bReset = MkBtn("СБРОС НАСТРОЕК", 244); bReset.Bounds = new Rectangle(8, y, 244, 24); y += 30;
-        hint = new Label { AutoSize = false, Bounds = new Rectangle(8, y, 244, 40), Font = new Font("Consolas", 7.5F) };
-
-        body.Controls.AddRange(new Control[] { bGrid, bTheme, bSound, bTop, bPin, bPause, bExport, bReset, hint });
-
-        bClose.Click += (s, e) => Hide();
-        bGrid.Click += (s, e) => { o.GridOnV = !o.GridOnV; };
-        bTheme.Click += (s, e) => { o.ThemeIdx = (o.ThemeIdx + 1) % Palate.Themes.Length; };
-        bSound.Click += (s, e) => { o.SoundOnV = !o.SoundOnV; };
-        bTop.Click += (s, e) => { o.TopV = !o.TopV; };
-        bPin.Click += (s, e) => { o.PinnedV = !o.PinnedV; };
-        bPause.Click += (s, e) => { o.PausedV = !o.PausedV; };
-        bExport.Click += (s, e) => o.DoExport();
-        bReset.Click += (s, e) => o.DoReset();
-
-        foreach (Control c in new Control[] { this, head, title, body }) { c.MouseDown += Dn; c.MouseMove += Mv; c.MouseUp += Up; }
-        var tm = new System.Windows.Forms.Timer { Interval = 100 }; tm.Tick += (s, e) => { if (flashUntil != default && DateTime.Now > flashUntil) { flashUntil = default; Sync(); } }; tm.Start();
-        ApplyTheme();
+        anim.Tick += (s, e) => Step(); anim.Start();
     }
 
-    private TSlider Slider(string cap, int min, int max, int val, Func<int, string> fmt, Action<int> apply, ref int y, out Label value)
-    {
-        var c = new Label { Text = cap, AutoSize = false, Bounds = new Rectangle(8, y, 130, 14), Font = new Font("Consolas", 8F) };
-        value = new Label { Text = fmt(val), AutoSize = false, TextAlign = ContentAlignment.MiddleRight, Bounds = new Rectangle(140, y, 112, 14), Font = new Font("Consolas", 8F) };
-        var s = new TSlider { Min = min, Max = max, Val = val, Bounds = new Rectangle(6, y + 15, 248, 16) };
-        var v = value; s.Changed += n => { apply(n); v.Text = fmt(n); };
-        body.Controls.Add(c); body.Controls.Add(value); body.Controls.Add(s); y += 34; return s;
-    }
-    private Button MkBtn(string text, int w) { var b = new Button { Text = text, Width = w, Height = 24, FlatStyle = FlatStyle.Flat, TabStop = false, Font = new Font("Consolas", 9F, FontStyle.Bold), TextAlign = ContentAlignment.MiddleCenter, Padding = new Padding(0) }; b.FlatAppearance.BorderSize = 1; b.MouseEnter += (s, e) => b.BackColor = Lighten(T.Panel); b.MouseLeave += (s, e) => b.BackColor = T.Panel; return b; }
-    private static Color Lighten(Color c) => Color.FromArgb(Math.Min(255, c.R + 14), Math.Min(255, c.G + 14), Math.Min(255, c.B + 14));
-
-    private void Dn(object? s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) { drag = true; ((Control)s!).Capture = true; doff = new Point(Cursor.Position.X - Left, Cursor.Position.Y - Top); } }
-    private void Mv(object? s, MouseEventArgs e) { if (drag) Location = new Point(Cursor.Position.X - doff.X, Cursor.Position.Y - doff.Y); }
-    private void Up(object? s, MouseEventArgs e) { drag = false; ((Control)s!).Capture = false; }
-
-    public void RefreshTheme() { ApplyTheme(); }
-    public void RefreshAll() { sGrid.Val = o.GridStepV; vGrid.Text = o.GridStepV + " px"; sVol.Val = o.VolumeV; vVol.Text = o.VolumeV + " / 10"; sGrid.Invalidate(); sVol.Invalidate(); Sync(); }
-    public void FlashExport(string msg) { flashUntil = DateTime.Now.AddSeconds(3); bExport.Text = msg; }
-
+    public bool IsClosing => closing;
+    public void OpenAt(int x, int y) { fx = x; fy = y; closing = false; t = 0; Opacity = 0; Location = new Point(x, y + 70); Visible = true; BringToFront(); Invalidate(); }
+    public void Follow(int x, int y) { fx = x; fy = y; }
+    public void RequestClose() { closing = true; }
+    public void RefreshTheme() { Invalidate(); }
+    public void RefreshAll() { Invalidate(); }
+    public void FlashExport(string msg) { flashUntil = DateTime.Now.AddSeconds(3); flashMsg = msg; Invalidate(); }
     public void Sync()
     {
-        bGrid.Text = "СЕТКА: " + (o.GridOnV ? "ВКЛ" : "ВЫКЛ"); bGrid.ForeColor = o.GridOnV ? T.Main : T.Dim;
-        bTheme.Text = "ТЕМА: " + o.ThemeName;
-        bSound.Text = "ЗВУК: " + (o.SoundOnV ? "ВКЛ" : "ВЫКЛ"); bSound.ForeColor = o.SoundOnV ? T.Main : T.Dim;
-        bTop.Text = "ПОВЕРХ: " + (o.TopV ? "ВКЛ" : "ВЫКЛ"); bTop.ForeColor = o.TopV ? T.Main : T.Dim;
-        bPin.Text = "ПИН: " + (o.PinnedV ? "ВКЛ" : "ВЫКЛ"); bPin.ForeColor = o.PinnedV ? T.Main : T.Dim;
-        bPause.Text = o.PausedV ? "ПУСК" : "ПАУЗА"; bPause.ForeColor = T.Main;
-        bExport.ForeColor = T.Main; bReset.ForeColor = T.Main;
-        if (flashUntil == default) bExport.Text = "СОХРАНИТЬ КАДР PNG";
-        hint.Text = "ЧСС = НАГРУЗКА ЦП · SpO2 = СВОБОДА ОЗУ\nОЗУ = ЗАНЯТО / ВСЕГО · ЛЕНТА = 100 px/s\nКЛИК ПО ФОНУ МОНИТОРА = ПИН";
+        if (flashUntil != default && DateTime.Now > flashUntil) flashUntil = default;
+        Invalidate();
     }
 
-    private void ApplyTheme()
+    private void Step()
     {
-        head.BackColor = T.Panel; body.BackColor = T.Bg; title.ForeColor = T.Main;
-        bClose.ForeColor = T.Danger; hint.ForeColor = Color.FromArgb(160, T.Text);
-        foreach (Control c in body.Controls)
-        {
-            c.BackColor = T.Bg;
-            if (c is Label l && l != hint) l.ForeColor = T.Text;
-            if (c is TSlider sl) { sl.Main = T.Main; sl.Dim = T.Dim; sl.Bg = T.Bg; sl.Invalidate(); }
-            if (c is Button b) { b.BackColor = T.Panel; b.ForeColor = T.Main; b.FlatAppearance.BorderColor = T.Dim; }
-        }
-        foreach (Control c in head.Controls) if (c is Button b) { b.BackColor = T.Panel; b.FlatAppearance.BorderColor = T.Dim; }
-        Sync(); Invalidate(true);
+        if (!Visible) return;
+        double target = closing ? 0 : 1;
+        t += (target - t) * 0.22;
+        if (closing && t < 0.01) { t = 0; Opacity = 0; Visible = false; return; }
+        if (!closing && t > 0.99) t = 1;
+        double ease = t * t * (3 - 2 * t);
+        Opacity = ease;
+        Location = new Point(fx, fy + (int)((1 - ease) * 70));
     }
+
+    private Rectangle[] UiRects() => new[]
+    {
+        new Rectangle(248, 4, 24, 18),
+        new Rectangle(8, 84, 264, 22),
+        new Rectangle(8, 108, 264, 22),
+        new Rectangle(8, 188, 264, 22),
+        new Rectangle(8, 232, 128, 22),
+        new Rectangle(144, 232, 128, 22),
+        new Rectangle(8, 256, 264, 22),
+        new Rectangle(8, 280, 264, 22),
+        new Rectangle(8, 304, 264, 22)
+    };
+    private Rectangle[] SliderRects() => new[] { new Rectangle(8, 64, 264, 16), new Rectangle(8, 168, 264, 16) };
+
+    private string[] UiLabels() => new[]
+    {
+        "X",
+        "СЕТКА: " + (o.GridOnV ? "ВКЛ" : "ВЫКЛ"),
+        "ТЕМА: " + o.ThemeName,
+        "ЗВУК: " + (o.SoundOnV ? "ВКЛ" : "ВЫКЛ"),
+        "ПОВЕРХ: " + (o.TopV ? "ВКЛ" : "ВЫКЛ"),
+        "ПИН: " + (o.PinnedV ? "ВКЛ" : "ВЫКЛ"),
+        o.PausedV ? "ПУСК" : "ПАУЗА",
+        flashUntil != default ? flashMsg : "СОХРАНИТЬ КАДР PNG",
+        "СБРОС НАСТРОЕК"
+    };
+
+    private int HitBtn(Point p) { var rr = UiRects(); for (int i = 0; i < rr.Length; i++) if (rr[i].Contains(p)) return i; return -1; }
+
+    private void SetSlider(int i, int x)
+    {
+        var r = SliderRects()[i];
+        float tt = Math.Max(0, Math.Min(1, (x - r.X - 5) / (float)(r.Width - 11)));
+        if (i == 0) o.GridStepV = 8 + (int)Math.Round(tt * 16);
+        else o.VolumeV = (int)Math.Round(tt * 10);
+        Invalidate();
+    }
+
+    private void Act(int i)
+    {
+        switch (i)
+        {
+            case 0: RequestClose(); break;
+            case 1: o.GridOnV = !o.GridOnV; break;
+            case 2: o.ThemeIdx = (o.ThemeIdx + 1) % Palate.Themes.Length; break;
+            case 3: o.SoundOnV = !o.SoundOnV; break;
+            case 4: o.TopV = !o.TopV; break;
+            case 5: o.PinnedV = !o.PinnedV; break;
+            case 6: o.PausedV = !o.PausedV; break;
+            case 7: o.DoExport(); break;
+            case 8: o.DoReset(); break;
+        }
+        Invalidate();
+    }
+
+    private static GraphicsPath RoundRect(Rectangle r, int d)
+    {
+        var p = new GraphicsPath();
+        p.AddArc(r.X, r.Y, d, d, 180, 90); p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90); p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        p.CloseFigure(); return p;
+    }
+    private static Color Lighten(Color c) => Color.FromArgb(Math.Min(255, c.R + 14), Math.Min(255, c.G + 14), Math.Min(255, c.B + 14));
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(T.Bg);
+        using var fTitle = new Font("Consolas", 10F, FontStyle.Bold);
+        using var fSec = new Font("Consolas", 8F, FontStyle.Bold);
+        using var fCap = new Font("Consolas", 8F);
+        using var fBtn = new Font("Consolas", 9F, FontStyle.Bold);
+        using var fHint = new Font("Consolas", 7.5F);
+
+        using (var hb = new SolidBrush(T.Panel)) g.FillRectangle(hb, 0, 0, Width, 26);
+        TextRenderer.DrawText(g, "НАСТРОЙКИ", fTitle, new Rectangle(12, 0, 200, 26), T.Main, TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
+        TextRenderer.DrawText(g, "— ВИД —", fSec, new Rectangle(8, 32, 264, 16), T.Dim, TextFormatFlags.Left);
+        TextRenderer.DrawText(g, "— ЗВУК —", fSec, new Rectangle(8, 136, 264, 16), T.Dim, TextFormatFlags.Left);
+        TextRenderer.DrawText(g, "— ОКНО —", fSec, new Rectangle(8, 216, 264, 16), T.Dim, TextFormatFlags.Left);
+
+        PaintSlider(g, fCap, 0, "ШАГ СЕТКИ", o.GridStepV, 8, 24, o.GridStepV + " px", 48);
+        PaintSlider(g, fCap, 1, "ГРОМКОСТЬ БИПА", o.VolumeV, 0, 10, o.VolumeV + " / 10", 152);
+
+        var rr = UiRects(); var labs = UiLabels();
+        for (int i = 0; i < rr.Length; i++)
+        {
+            bool off = (i == 1 && !o.GridOnV) || (i == 3 && !o.SoundOnV) || (i == 4 && !o.TopV) || (i == 5 && !o.PinnedV);
+            using var fb = new SolidBrush(hover == i ? Lighten(T.Panel) : T.Panel);
+            g.FillRectangle(fb, rr[i]);
+            using var ep = new Pen(i == 0 ? T.Danger : hover == i ? T.Main : T.Dim);
+            g.DrawRectangle(ep, rr[i]);
+            Color lc = i == 0 ? T.Danger : off ? T.Dim : T.Main;
+            TextRenderer.DrawText(g, labs[i], fBtn, rr[i], lc, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        }
+
+        TextRenderer.DrawText(g, "ЧСС = ЦП · SpO2 = СВОБОДА ОЗУ · ЛЕНТА 100 px/s\n⚙ / Esc / X ЗАКРЫВАЮТ · УХОДИТ ВМЕСТЕ С МОНИТОРОМ", fHint, new Rectangle(8, 330, 264, 24), Color.FromArgb(160, T.Text), TextFormatFlags.WordBreak);
+        using var bp = new Pen(T.Dim);
+        using var gp = RoundRect(new Rectangle(0, 0, ClientSize.Width - 1, ClientSize.Height - 1), 14);
+        g.DrawPath(bp, gp);
+    }
+
+    private void PaintSlider(Graphics g, Font f, int i, string cap, int val, int min, int max, string valText, int y)
+    {
+        TextRenderer.DrawText(g, cap, f, new Rectangle(8, y, 150, 14), T.Text, TextFormatFlags.Left);
+        TextRenderer.DrawText(g, valText, f, new Rectangle(160, y, 112, 14), T.Main, TextFormatFlags.Right);
+        var r = SliderRects()[i];
+        int yy = r.Y + 8, x0 = r.X + 5, x1 = r.Right - 6;
+        using var tp = new Pen(T.Dim, 2); g.DrawLine(tp, x0, yy, x1, yy);
+        float tt = (val - min) / (float)(max - min); int fx2 = x0 + (int)((x1 - x0) * tt);
+        using var fp = new Pen(Color.FromArgb(150, T.Main), 2); g.DrawLine(fp, x0, yy, fx2, yy);
+        bool hot = hover == 100 + i || sliderDrag == i;
+        using var gp2 = new Pen(Color.FromArgb(hot ? 140 : 70, T.Main), 3); g.DrawRectangle(gp2, fx2 - 4, yy - 7, 8, 14);
+        using var tb = new SolidBrush(T.Main); g.FillRectangle(tb, fx2 - 3, yy - 6, 6, 12);
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e) { anim.Stop(); anim.Dispose(); base.OnFormClosed(e); }
 }
